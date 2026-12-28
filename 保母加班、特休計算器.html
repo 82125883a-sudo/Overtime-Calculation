@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>保母加班、特休計算器</title>
+<meta name="claude:search" content="保母加班費與特休天數計算器。可依家長分別記錄加班時段與請假日期，查看累計金額與剩餘特休，結算合約，匯出 CSV 或複製文字報表。">
+<style>
+:root{color-scheme:light;--bg:#eef3f1;--card:#fff;--ink:#17302b;--mut:#5c716c;--line:#d3dfdb;--ac:#0f7a66;--on:#fff;--soft:#dcefe9;--bad:#b3342d;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#0f1a18;--card:#182623;--ink:#e6f1ee;--mut:#9db3ad;--line:#2d423d;--ac:#4cc7ab;--on:#062019;--soft:#1f3a33;--bad:#ff8a80}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0f1a18;--card:#182623;--ink:#e6f1ee;--mut:#9db3ad;--line:#2d423d;--ac:#4cc7ab;--on:#062019;--soft:#1f3a33;--bad:#ff8a80}
+body.leave{--ac:#6750a4;--soft:#ebe5f7}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) body.leave{--ac:#c3b1f5;--soft:#2f2847}}
+:root[data-theme=dark] body.leave{--ac:#c3b1f5;--soft:#2f2847}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"PingFang TC","Noto Sans TC",sans-serif}
+main{max-width:520px;margin:auto;padding:12px 12px 96px}
+button,input,select{font:inherit;color:inherit;min-height:48px;border-radius:12px;border:1px solid var(--line);background:var(--card);padding:0 12px}
+input,select{width:100%;min-width:0}
+button{cursor:pointer;touch-action:manipulation}
+.pri{background:var(--ac);color:var(--on);border:0;font-weight:700;width:100%;min-height:56px}
+.row{display:flex;gap:8px;align-items:center;margin:8px 0}
+.row>*{flex:1}.row>.fix{flex:none;min-width:48px}
+.chips{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px}
+.chips button{flex:none;border-radius:99px}
+.chips .sel{background:var(--ac);color:var(--on)}
+section{background:var(--card);border-radius:18px;padding:14px;margin:12px 0}
+.board{background:var(--ac);color:var(--on)}
+.board button{background:transparent;border-color:currentColor}
+.big{display:flex;text-align:center}.big div{flex:1}.big b{display:block;font-size:2rem;font-variant-numeric:tabular-nums}
+h2{font-size:1.05rem;margin:0 0 8px}
+label{display:block;color:var(--mut);font-size:.9rem;flex:1}
+label input,label select{color:var(--ink);font-size:1rem}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;text-align:center}
+.cal button{padding:0;min-height:44px;border:0}
+.cal .has{text-decoration:underline 3px var(--ac);text-underline-offset:4px}
+.cal .on{background:var(--ac);color:var(--on)}
+.cal.drag button{touch-action:none}
+.res{background:var(--soft);border-radius:12px;padding:12px;margin:10px 0;text-align:center}
+.item{border-top:1px solid var(--line);padding:10px 0;overflow-wrap:anywhere}
+.item .row{justify-content:flex-end}.item button{flex:none}
+.bad{color:var(--bad)}small{color:var(--mut)}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;padding:8px 12px calc(8px + env(safe-area-inset-bottom,0px));background:var(--card);border-top:1px solid var(--line)}
+nav button{flex:1;min-height:56px;font-weight:700}
+nav .sel{background:var(--ac);color:var(--on)}
+dialog{border:0;border-radius:18px;background:var(--card);color:var(--ink);width:min(92vw,420px)}
+dialog::backdrop{background:#0008}
+textarea{width:100%;height:220px;font:inherit}
+#toast{position:fixed;left:16px;right:16px;bottom:calc(92px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--bg);padding:12px;border-radius:12px;text-align:center}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<div class="chips" id="chips"></div>
+<div class="row"><input id="name" placeholder="新增家長名稱" maxlength="30"><button class="fix" data-a="addP">新增</button></div>
+<div id="app"></div>
+</main>
+<nav><button data-a="mode" data-v="ot">加班</button><button data-a="mode" data-v="leave">特休</button></nav>
+<dialog id="dlg"></dialog>
+<div id="toast" role="status" hidden></div>
+<script>
+const KEY='nannyCalc.v1',$=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const pad=n=>String(n).padStart(2,'0');
+const iso=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+const date=s=>{const[y,m,d]=s.split('-').map(Number);return new Date(y,m-1,d)};
+const today=iso(new Date()),money=n=>'$'+Math.round(n).toLocaleString('en-US');
+let S={ps:[],cur:null},canSave=true;
+try{const v=localStorage.getItem(KEY);if(v)S=JSON.parse(v)}catch(e){canSave=false}
+let mode='ot',month=today.slice(0,7),view=month,edit=null,dl=null,drag=null,F;
+const P=()=>S.ps.find(p=>p.id===S.cur);
+function reset(){edit=null;F={date:today,s:'18:00',e:'19:00',from:today,to:today,days:1,note:''}}
+function save(){try{if(!canSave)throw 0;localStorage.setItem(KEY,JSON.stringify(S))}catch(e){toast('無法儲存：此瀏覽器停用了儲存功能')}}
+let tt;function toast(m){const t=$('#toast');t.textContent=m;t.hidden=false;clearTimeout(tt);tt=setTimeout(()=>t.hidden=true,2500)}
+
+/* 加班 */
+const mins=t=>+t.slice(0,2)*60+ +t.slice(3);
+const hours=(s,e)=>s===e?0:((mins(e)-mins(s)+1440)%1440)/60;
+const times=v=>Array.from({length:48},(_,i)=>{const t=pad(i>>1)+':'+(i%2?'30':'00');return`<option${t===v?' selected':''}>${t}</option>`}).join('');
+
+/* 特休：加 n 個月，月底自動對齊 */
+function addM(s,n){const d=date(s),x=new Date(d.getFullYear(),d.getMonth()+n,1);x.setDate(Math.min(d.getDate(),new Date(x.getFullYear(),x.getMonth()+1,0).getDate()));return iso(x)}
+/* 每個合約年度開始時給予全年天數，未休自動累加 */
+function accrued(p,at){if(!p.start||at<p.start)return 0;let y=0;while(addM(p.start,12*(y+1))<=at)y++;return(y+1)*p.annual}
+/* 結算：滿年度 × 天數 + 未滿年度依月份比例（不足一月以一月計，天數無條件進位） */
+function settle(p){if(!p.start||!p.end||p.end<p.start)return null;
+const next=date(p.end);next.setDate(next.getDate()+1);const stop=iso(next);
+let y=0;while(addM(p.start,12*(y+1))<=stop)y++;
+let m=0;while(addM(p.start,12*y+m)<stop)m++;
+const part=Math.ceil(p.annual*m/12-1e-9),total=y*p.annual+part,used=sum(p.lv.filter(r=>r.from<=p.end),'days'),left=total-used;
+return{y,m,part,total,used,left,pay:Math.max(0,left)*p.dayH*p.rate}}
+const sum=(a,k)=>a.reduce((n,r)=>n+r[k],0);
+function leaveRows(p){let c=0;return[...p.lv].sort((a,b)=>a.from.localeCompare(b.from)).map(r=>{c+=r.days;return{...r,used:c,left:accrued(p,p.end&&p.end<r.to?p.end:r.to)-c}})}
+const otRows=p=>p.ot.filter(r=>r.date.startsWith(month)).sort((a,b)=>(a.date+a.s).localeCompare(b.date+b.s));
+
+function cal(p){const[y,m]=view.split('-').map(Number),first=new Date(y,m-1,1).getDay(),n=new Date(y,m,0).getDate();
+let h=`<div class="row"><button class="fix" data-a="view" data-v="-1" aria-label="上個月">‹</button><b style="text-align:center">${y} 年 ${m} 月</b><button class="fix" data-a="view" data-v="1" aria-label="下個月">›</button></div><div class="cal ${mode==='leave'?'drag':''}">${[...'日一二三四五六'].map(d=>`<small>${d}</small>`).join('')}${'<i></i>'.repeat(first)}`;
+for(let d=1;d<=n;d++){const k=view+'-'+pad(d),on=mode==='ot'?k===F.date:k>=F.from&&k<=F.to,has=mode==='ot'?p.ot.some(r=>r.date===k):p.lv.some(r=>k>=r.from&&k<=r.to);h+=`<button data-day="${k}" class="${on?'on':''} ${has?'has':''}">${d}</button>`}
+return h+'</div>'}
+
+const rateBox=p=>`<label>約定時薪（元）<div class="row"><button class="fix" data-a="rate" data-v="-10">−10</button><input type="number" inputmode="numeric" min="0" data-p="rate" value="${p.rate}"><button class="fix" data-a="rate" data-v="10">+10</button></div></label>`;
+const actions=id=>`<div class="row"><button data-a="ask" data-v="${id}" class="fix bad">刪除</button><button class="fix" data-a="edit" data-v="${id}">編輯</button></div>`;
+const exportBtns=`<div class="row"><button data-a="csv">匯出 CSV</button><button data-a="copy">複製文字報表</button></div>`;
+const saveBtns=t=>`<button class="pri" data-a="add">${edit?'儲存修改':t}</button>${edit?'<div class="row"><button data-a="cancel">取消編輯</button></div>':''}`;
+const noteBox=()=>`<label>備註<input data-f="note" value="${esc(F.note)}" maxlength="100"></label>`;
+
+function render(){
+document.body.className=mode;
+document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('sel',b.dataset.v===mode));
+$('#chips').innerHTML=S.ps.map(p=>`<button data-a="pick" data-v="${p.id}" class="${p.id===S.cur?'sel':''}">${esc(p.name)}</button>`).join('');
+const p=P();
+if(!p){$('#app').innerHTML='<section><h2>先新增一位家長</h2>在上方輸入家長名稱，就能開始記錄加班與特休。資料只存在這支手機的瀏覽器。</section>';return}
+let h;
+if(mode==='ot'){const rs=otRows(p),h1=hours(F.s,F.e);
+h=`<section class="board"><div class="row"><button class="fix" data-a="month" data-v="-1">‹</button><b style="text-align:center">${month.replace('-',' 年 ')} 月累計</b><button class="fix" data-a="month" data-v="1">›</button></div><div class="big"><div>總加班費<b>${money(sum(rs,'pay'))}</b></div><div>總時數<b>${sum(rs,'h')}</b></div></div></section>
+<section><h2>加班試算</h2>${rateBox(p)}${cal(p)}<p>加班日期：<b>${F.date}</b></p><div class="row"><label>開始<select data-f="s">${times(F.s)}</select></label><label>結束<select data-f="e">${times(F.e)}</select></label></div>
+<div class="res">${h1?`${h1} 小時 × ${money(p.rate)} = <b>${money(h1*p.rate)}</b>${mins(F.e)<mins(F.s)?'<br><small>結束時間算隔天</small>':''}`:'<span class="bad">開始與結束時間不可相同</span>'}</div>${noteBox()}<div class="row"></div>${saveBtns('加入本月累計')}</section>
+<section><h2>本月加班明細</h2>${rs.map(r=>`<div class="item"><b>${r.date}</b> ${r.s}–${r.e}<br>${r.h} 小時 × ${money(r.rate)} = <b>${money(r.pay)}</b><br><small>${esc(r.note)}</small>${actions(r.id)}</div>`).join('')||'<small>這個月還沒有紀錄。</small>'}${exportBtns}</section>`}
+else{const used=sum(p.lv,'days'),t=settle(p),left=t?t.left:accrued(p,today)-used;
+h=`<section class="board"><div class="big"><div>累計特休已休<b>${used} 天</b></div><div>累計特休未休<b>${left} 天</b></div></div>${t?`<div style="text-align:center">依合約結束日 ${p.end} 計算</div>`:''}</section>
+<section><h2>合約設定</h2><div class="row"><label>合約起始日<input type="date" data-p="start" value="${p.start}"></label><label>每年特休天數<input type="number" inputmode="decimal" min="0" step="0.5" data-p="annual" value="${p.annual}"></label></div></section>
+<section><h2>請特休</h2><small>點一下選單日，按住拖曳選多日。跨月請改下方日期。</small>${cal(p)}<div class="row"><label>從<input type="date" data-f="from" value="${F.from}"></label><label>到<input type="date" data-f="to" value="${F.to}"></label></div><label>扣除天數（可扣掉假日，或填 0.5）<input type="number" inputmode="decimal" min="0.5" step="0.5" data-f="days" value="${F.days}"></label>
+<div class="res">本次 <b>${F.days} 天</b>，加入後未休 <b>${(t?t.total:accrued(p,F.to))-used+(edit?p.lv.find(r=>r.id===edit).days:0)-F.days} 天</b></div>${noteBox()}<div class="row"></div>${saveBtns('加入累計')}</section>
+<section><h2>特休明細</h2>${leaveRows(p).map(r=>`<div class="item"><b>${r.from}${r.to>r.from?' ～ '+r.to:''}</b>（${r.days} 天）<br>累計已休 ${r.used} 天，未休 ${r.left} 天<br><small>${esc(r.note)}</small>${actions(r.id)}</div>`).join('')||'<small>還沒有特休紀錄。</small>'}${exportBtns}</section>
+<section><h2>合約到期／提前結束結算</h2><label>合約結束日（最後工作日）<input type="date" data-p="end" value="${p.end}"></label>${rateBox(p)}<label>一天特休折算幾小時<input type="number" inputmode="decimal" min="0" step="0.5" data-p="dayH" value="${p.dayH}"></label>
+${t?`<div class="res">滿 ${t.y} 年 × ${p.annual} 天 + 未滿年度 ${t.m} 個月 ${t.part} 天 = ${t.total} 天<br>扣除已休 ${t.used} 天，未休 ${t.left} 天<br>折算加班費 <b>${money(t.pay)}</b><br><small>${Math.max(0,t.left)} 天 × ${p.dayH} 小時 × ${money(p.rate)}</small>${t.left<0?'<br><span class="bad">已超休，請雙方協議處理</span>':''}${p.lv.some(r=>r.to>p.end)?'<br><span class="bad">有特休紀錄超過結束日，請檢查</span>':''}</div>`:`<p class="bad">${p.end?'請確認起始日已填，且結束日不早於起始日。':''}</p>`}</section>`}
+$('#app').innerHTML=h+`<div class="row"><button class="bad" data-a="ask" data-v="parent">刪除家長「${esc(p.name)}」</button></div>`}
+
+function table(p){if(mode==='ot')return[['日期','開始','結束','時數','時薪','金額','備註'],...otRows(p).map(r=>[r.date,r.s,r.e,r.h,r.rate,Math.round(r.pay),r.note])];
+return[['開始日','結束日','天數','累計已休','累計未休','備註'],...leaveRows(p).map(r=>[r.from,r.to,r.days,r.used,r.left,r.note])]}
+function report(p){if(mode==='ot'){const rs=otRows(p);return[`【${p.name}】${month} 加班明細`,...rs.map(r=>`${r.date} ${r.s}-${r.e}，${r.h}小時×${r.rate}=${money(r.pay)} ${r.note}`),`合計 ${sum(rs,'h')} 小時，${money(sum(rs,'pay'))}`].join('\n')}
+const t=settle(p),used=sum(p.lv,'days');return[`【${p.name}】特休明細`,`合約起始 ${p.start||'未填'}，每年 ${p.annual} 天`,...leaveRows(p).map(r=>`${r.from}～${r.to}（${r.days}天）已休${r.used}／未休${r.left} ${r.note}`),`累計已休 ${used} 天，未休 ${t?t.left:accrued(p,today)-used} 天`,...(t?[`合約結束 ${p.end}，未休 ${t.left} 天 × ${p.dayH} 小時 × ${p.rate} = ${money(t.pay)}`]:[])].join('\n')}
+
+async function csv(p){const q=v=>{v=String(v);if(typeof v==='string'&&/^[=+@]/.test(v))v="'"+v;return'"'+v.replace(/"/g,'""')+'"'};
+const rows=table(p),t=mode==='leave'&&settle(p);if(t)rows.push([],['合約結束日','未休天數','時薪','每天時數','結算金額'],[p.end,t.left,p.rate,p.dayH,Math.round(t.pay)]);
+const data='\ufeff'+rows.map(r=>r.map(q).join(',')).join('\r\n'),filename=(mode==='ot'?'加班_'+month:'特休_'+today)+'.csv';
+try{if(dl)await dl.save({filename,data});else{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'text/csv'}));a.download=filename;a.click()}}catch(e){toast('沒有匯出檔案，可改用「複製文字報表」')}}
+async function copy(p){const text=report(p);try{await navigator.clipboard.writeText(text);toast('已複製，可貼到 LINE')}catch(e){modal(`<p>請長按全選後複製</p><textarea readonly>${esc(text)}</textarea><button class="pri" data-a="close">關閉</button>`)}}
+function modal(h){$('#dlg').innerHTML=h;$('#dlg').showModal()}
+
+function add(p){
+if(mode==='ot'){const h=hours(F.s,F.e);if(!h)return toast('請選擇不同的開始與結束時間');
+const old=p.ot.find(r=>r.id===edit);
+if(p.ot.some(r=>r.id!==edit&&r.date===F.date&&r.s===F.s&&r.e===F.e))return toast('這筆時段已記錄過');
+const r={id:edit||Date.now(),date:F.date,s:F.s,e:F.e,h,rate:p.rate,pay:h*p.rate,note:F.note};
+old?Object.assign(old,r):p.ot.push(r);month=F.date.slice(0,7)}
+else{if(!p.start)return toast('請先填合約起始日');
+if(F.from<p.start||(p.end&&F.to>p.end))return toast('日期超出合約期間');
+if(!(F.days>0))return toast('請輸入扣除天數');
+if(p.lv.some(r=>r.id!==edit&&F.from<=r.to&&F.to>=r.from&&!(r.days<1&&F.days<1)))return toast('日期與已有的特休重複');
+const r={id:edit||Date.now(),from:F.from,to:F.to,days:F.days,note:F.note},old=p.lv.find(x=>x.id===edit);
+old?Object.assign(old,r):p.lv.push(r)}
+save();toast(edit?'已儲存修改':'已加入累計');reset();render()}
+
+const shift=(s,n)=>addM(s+'-01',n).slice(0,7);
+document.addEventListener('click',ev=>{
+const day=ev.target.closest('[data-day]');
+if(day){if(mode==='ot'){F.date=day.dataset.day;render()}else if(!ev.detail){pickRange(day.dataset.day,day.dataset.day)}return}
+const b=ev.target.closest('[data-a]');if(!b)return;const a=b.dataset.a,v=b.dataset.v,p=P();
+if(a==='addP'){const n=$('#name').value.trim();if(!n)return toast('請輸入家長名稱');
+const same=S.ps.find(x=>x.name.toLowerCase()===n.toLowerCase());
+if(same){S.cur=same.id;toast('「'+same.name+'」已存在，已切換過去')}else{S.cur=Date.now();S.ps.push({id:S.cur,name:n,rate:300,start:'',end:'',annual:7,dayH:8,ot:[],lv:[]})}
+$('#name').value='';reset();save()}
+else if(a==='pick'){S.cur=+v;reset();save()}
+else if(a==='mode'){mode=v;reset();view=today.slice(0,7)}
+else if(a==='rate'){p.rate=Math.max(0,p.rate+ +v);save()}
+else if(a==='month'){month=shift(month,+v);view=month}
+else if(a==='view')view=shift(view,+v);
+else if(a==='add')return add(p);
+else if(a==='cancel')reset();
+else if(a==='csv')return csv(p);
+else if(a==='copy')return copy(p);
+else if(a==='close')return $('#dlg').close();
+else if(a==='ask')return modal(`<p>${v==='parent'?'確定刪除這位家長和所有紀錄？':'確定刪除這筆紀錄？'}刪除後無法復原。</p><div class="row"><button data-a="close">取消</button><button class="bad" data-a="del" data-v="${v}">確定刪除</button></div>`);
+else if(a==='del'){if(v==='parent'){S.ps=S.ps.filter(x=>x!==p);S.cur=S.ps[0]?.id}else{const k=mode==='ot'?'ot':'lv';p[k]=p[k].filter(r=>r.id!==+v)}$('#dlg').close();reset();save()}
+else if(a==='edit'){const r=(mode==='ot'?p.ot:p.lv).find(x=>x.id===+v);Object.assign(F,r);edit=r.id;view=(r.date||r.from).slice(0,7);render();$('.cal').scrollIntoView({block:'center'});return}
+render()});
+
+document.addEventListener('change',ev=>{const el=ev.target,p=P(),k=el.dataset.p,f=el.dataset.f;
+if(k){p[k]=el.type==='number'?Math.max(0,+el.value||0):el.value;save()}
+else if(f){if(f==='from'||f==='to'){if(!el.value)return render();F[f]=el.value;if(F.to<F.from)F[f==='from'?'to':'from']=el.value;F.days=span();view=F[f].slice(0,7)}else F[f]=f==='days'?+el.value:el.value;if(f==='note')return}
+else return;render()});
+document.addEventListener('input',ev=>{if(ev.target.dataset.f==='note')F.note=ev.target.value});
+
+/* 拖曳多選 */
+const span=()=>Math.round((date(F.to)-date(F.from))/864e5)+1;
+function paint(a,b){[F.from,F.to]=a<b?[a,b]:[b,a];F.days=span();document.querySelectorAll('[data-day]').forEach(x=>x.classList.toggle('on',x.dataset.day>=F.from&&x.dataset.day<=F.to))}
+function pickRange(a,b){paint(a,b);render()}
+document.addEventListener('pointerdown',e=>{const d=e.target.closest('.drag [data-day]');if(d){drag=d.dataset.day;paint(drag,drag)}});
+document.addEventListener('pointermove',e=>{if(!drag)return;const d=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-day]');if(d)paint(drag,d.dataset.day)});
+const end=()=>{if(drag){drag=null;setTimeout(render)}};
+document.addEventListener('pointerup',end);document.addEventListener('pointercancel',end);
+$('#name').addEventListener('keydown',e=>{if(e.key==='Enter')$('[data-a=addP]').click()});
+
+if(!S.ps.some(p=>p.id===S.cur))S.cur=S.ps[0]?.id;
+reset();render();
+window.claude?.use?.('downloads').then(d=>dl=d);
+</script>
+</body>
+</html>
